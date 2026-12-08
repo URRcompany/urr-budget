@@ -16,6 +16,7 @@ import {
   mergeStoresByProjectId,
   projectIdsEqual,
   markLocalDirty,
+  storeFingerprint,
   type SyncStatus,
 } from '../lib/cloudSync'
 
@@ -43,15 +44,16 @@ export function useCloudSync({ store, setStore, normalizeStore }: UseCloudSyncOp
   const applyingRemoteRef = useRef(false)
   const initialSyncDoneRef = useRef(false)
   const uidRef = useRef<string | null>(null)
-  // 초기/원격 적용으로 store가 바뀐 경우엔 다시 업로드하지 않기 위한 카운터
-  const skipUploadsRef = useRef(0)
+  // 마지막으로 클라우드와 맞춘(받았거나 올린) 내용. 지금 store가 이것과 다르면 올려야 할 로컬 변경이 있다.
+  // (예전엔 '원격 적용 횟수' 카운터로 건너뛰었는데, 두 번의 원격 적용이 한 번의 렌더로 합쳐지면
+  //  카운터가 남아 다음 로컬 변경 — 예: 캘린더 가져오기 — 이 업로드도 dirty 표시도 안 되고 사라졌다.)
+  // 첫 값은 localStorage에서 읽은 내용: 지난번에 못 올린 변경은 dirty 표시로 남아 있다.
+  const syncedFingerprintRef = useRef<string>(storeFingerprint(store))
   // 우리가 방금 올린 쓰기의 updatedAt. onSnapshot 에코를 걸러 무한 루프 방지.
   const lastPushedUpdatedAtRef = useRef(0)
   const storeRef = useRef(store)
   const syncCredentialRef = useRef(syncCredential)
   const reauthTimerRef = useRef<number | null>(null)
-  // 마운트 직후 첫 store 이펙트는 localStorage 로드일 뿐이라 dirty로 표시하지 않음
-  const storeBootstrappedRef = useRef(false)
 
   storeRef.current = store
   syncCredentialRef.current = syncCredential
@@ -114,8 +116,9 @@ export function useCloudSync({ store, setStore, normalizeStore }: UseCloudSyncOp
         if (cancelled) return
         if (pushedAt) lastPushedUpdatedAtRef.current = pushedAt
         applyingRemoteRef.current = true
-        skipUploadsRef.current += 1
-        setStore(normalizeStore(resolved))
+        const next = normalizeStore(resolved)
+        syncedFingerprintRef.current = storeFingerprint(next)
+        setStore(next)
         applyingRemoteRef.current = false
         initialSyncDoneRef.current = true
         setLastSyncedAt(Date.now())
@@ -127,24 +130,30 @@ export function useCloudSync({ store, setStore, normalizeStore }: UseCloudSyncOp
           fbUser.uid,
           (remote) => {
             if (applyingRemoteRef.current) return
-            // 우리가 방금 올린 쓰기가 되돌아온 에코는 무시한다(무한 루프 방지).
-            if (remote.updatedAt === lastPushedUpdatedAtRef.current) return
+            // 우리가 방금 올린 쓰기(또는 그보다 오래된 것)가 되돌아온 에코는 무시한다.
+            if (remote.updatedAt <= lastPushedUpdatedAtRef.current) return
             applyingRemoteRef.current = true
-            skipUploadsRef.current += 1
             const remoteStore = toAppStore(remote)
-            // 원격 내용을 우선하되, 아직 클라우드에 없는 로컬 전용 프로젝트는 보존한다.
-            const merged = mergeStoresByProjectId(remoteStore, storeRef.current)
-            setStore(normalizeStore(merged))
+            // 아직 올리지 못한 로컬 변경이 있으면 로컬을 우선한다 (방금 가져온 캘린더 일정 등이
+            // 다른 기기의 쓰기에 덮이지 않게). 없으면 원격을 우선하고, 로컬 전용 프로젝트만 보존한다.
+            const localUnsynced = storeFingerprint(storeRef.current) !== syncedFingerprintRef.current
+            const merged = localUnsynced
+              ? mergeStoresByProjectId(storeRef.current, remoteStore)
+              : mergeStoresByProjectId(remoteStore, storeRef.current)
+            const next = normalizeStore(merged)
+            if (!localUnsynced) syncedFingerprintRef.current = storeFingerprint(next)
+            setStore(next)
             setLocalSyncMeta(remote.updatedAt)
             applyingRemoteRef.current = false
             setLastSyncedAt(Date.now())
             setStatus('synced')
             setErrorMessage(null)
 
-            if (!projectIdsEqual(merged, remoteStore)) {
-              void pushCloudStore(fbUser.uid, merged)
+            if (!localUnsynced && !projectIdsEqual(merged, remoteStore)) {
+              void pushCloudStore(fbUser.uid, next)
                 .then((ts) => {
                   lastPushedUpdatedAtRef.current = ts
+                  syncedFingerprintRef.current = storeFingerprint(next)
                   setLastSyncedAt(ts)
                 })
                 .catch((err) => {
@@ -152,6 +161,7 @@ export function useCloudSync({ store, setStore, normalizeStore }: UseCloudSyncOp
                   setErrorMessage(syncErrorMessage(err))
                 })
             }
+            // localUnsynced면 아래 업로드 이펙트가 바뀐 store를 올린다.
           },
           (err) => {
             setStatus('error')
@@ -217,16 +227,12 @@ export function useCloudSync({ store, setStore, normalizeStore }: UseCloudSyncOp
   }, [user?.email, setStore, normalizeStore, signOut])
 
   // 로컬 변경 → 클라우드 업로드 (debounce)
+  const pushNowRef = useRef<(() => void) | null>(null)
   useEffect(() => {
-    // 원격 적용으로 인한 store 변경은 업로드하지 않는다.
-    if (skipUploadsRef.current > 0) {
-      skipUploadsRef.current -= 1
-      return
-    }
-
-    // 첫 실행은 저장된 로컬 데이터 로드 → dirty 아님
-    if (!storeBootstrappedRef.current) {
-      storeBootstrappedRef.current = true
+    // 클라우드와 맞춘 내용 그대로면(첫 로드·원격 적용) 올릴 것이 없다.
+    const fingerprint = storeFingerprint(store)
+    if (fingerprint === syncedFingerprintRef.current) {
+      pushNowRef.current = null
       return
     }
 
@@ -241,10 +247,15 @@ export function useCloudSync({ store, setStore, normalizeStore }: UseCloudSyncOp
     if (!isCloudSyncConfigured()) return
 
     setStatus('syncing')
-    const timer = window.setTimeout(() => {
+    let done = false
+    const push = () => {
+      if (done) return
+      done = true
+      pushNowRef.current = null
       void pushCloudStore(uid, store)
         .then((ts) => {
           lastPushedUpdatedAtRef.current = ts
+          syncedFingerprintRef.current = fingerprint
           setLastSyncedAt(ts)
           setStatus('synced')
           setErrorMessage(null)
@@ -253,10 +264,29 @@ export function useCloudSync({ store, setStore, normalizeStore }: UseCloudSyncOp
           setStatus('error')
           setErrorMessage(syncErrorMessage(err))
         })
-    }, 1500)
+    }
+    pushNowRef.current = push
+    const timer = window.setTimeout(push, 1500)
 
-    return () => window.clearTimeout(timer)
+    return () => {
+      window.clearTimeout(timer)
+      if (pushNowRef.current === push) pushNowRef.current = null
+    }
   }, [store])
+
+  // 탭을 닫거나 다른 앱으로 넘어가면 기다리던 업로드를 바로 보낸다.
+  useEffect(() => {
+    const flush = () => pushNowRef.current?.()
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush()
+    }
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [])
 
   return {
     status,

@@ -69,6 +69,7 @@ function normalizeProject(raw: Partial<Project>): Project | null {
   if (typeof raw.calendarEventId === 'string' && raw.calendarEventId) {
     project.calendarEventId = raw.calendarEventId
     project.calendarPay = Math.max(0, Math.round(Number(raw.calendarPay) || 0))
+    if (typeof raw.calendarExtra === 'string' && raw.calendarExtra) project.calendarExtra = raw.calendarExtra
   }
   return project
 }
@@ -103,11 +104,13 @@ export type EntryInput = Omit<Entry, 'id'>
 export function useStore() {
   const [store, setStore] = useState<AppStore>(loadStore)
 
+  // 바로 저장한다: 기다렸다 저장하면 가져오기 직후 창을 닫을 때 변경이 사라질 수 있다.
   useEffect(() => {
-    const timer = window.setTimeout(() => {
+    try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(store))
-    }, 300)
-    return () => window.clearTimeout(timer)
+    } catch {
+      /* 저장 공간 부족 등 — 클라우드 동기화가 있으면 그쪽에 남는다 */
+    }
   }, [store])
 
   const patchProject = useCallback(

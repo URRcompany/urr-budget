@@ -138,6 +138,8 @@ export function subscribeCloudStore(
   return onSnapshot(
     storeDocRef(uid),
     (snap) => {
+      // 이 기기에서 방금 쓴 내용이 서버 확인 전에 되돌아온 것 — 원격 변경이 아니다.
+      if (snap.metadata.hasPendingWrites) return
       if (!snap.exists()) return
       const data = snap.data() as CloudStorePayload
       if (!isValidPayload(data)) return
@@ -183,6 +185,14 @@ export function mergeStoresByProjectId(
     projects,
     activeProjectId,
   }
+}
+
+/**
+ * 저장소 내용 비교용 문자열. 업로드했거나 클라우드에서 받은 내용과 지금 내용이 다르면
+ * 아직 클라우드에 없는 로컬 변경이 있다는 뜻이다.
+ */
+export function storeFingerprint(store: AppStore): string {
+  return JSON.stringify(omitUndefined({ projects: store.projects, activeProjectId: store.activeProjectId }))
 }
 
 export function projectIdsEqual(a: AppStore, b: AppStore): boolean {

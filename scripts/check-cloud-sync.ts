@@ -8,6 +8,7 @@ import {
   omitUndefined,
   projectIdsEqual,
   shouldPreferLocalStore,
+  storeFingerprint,
 } from '../src/lib/cloudSync'
 import { normalizeStore } from '../src/hooks/useStore'
 import type { AppStore, Entry, Project } from '../src/types'
@@ -93,3 +94,13 @@ assert.equal('role' in normalized.projects[0].entries[0], false)
 assert.equal(normalized.projects[0].entries[1].role, '촬영')
 
 console.log('check-cloud-sync: ok')
+
+// —— 로컬 변경 감지: 내용이 같으면 같은 지문, 캘린더 연결만 바뀌어도 다른 지문 ——
+{
+  const base: AppStore = normalizeStore({ version: 4, activeProjectId: null, projects: [project('p1', '구로성심병원')] } as AppStore)
+  const same = normalizeStore(JSON.parse(JSON.stringify(base)) as AppStore)
+  assert.equal(storeFingerprint(base), storeFingerprint(same), '정규화한 같은 내용은 같은 지문')
+  const linked = normalizeStore({ ...base, projects: [{ ...base.projects[0], amount: 420_000, calendarEventId: 'ev1', calendarPay: 420_000 }] })
+  assert.notEqual(storeFingerprint(base), storeFingerprint(linked), '캘린더 연결·금액 채움도 로컬 변경으로 본다')
+  console.log('cloud sync fingerprint ✓')
+}

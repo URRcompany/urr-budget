@@ -26,6 +26,17 @@ function importRange() {
   return { min, max }
 }
 
+/** 메모에서 읽은 입금·인건비 한 줄 요약 */
+function extraLabel(r: ImportRow): string {
+  const parts: string[] = []
+  if (r.income.done) parts.push(`입금 완료${r.income.date ? ` ${dshort(r.income.date)}` : ''}`)
+  for (const l of r.labor) {
+    const who = [l.role && `${l.role} 인건비`, l.name].filter(Boolean).join(' ') || '인건비'
+    parts.push(`${who} ${l.amount ? won(l.amount) : '금액 미정'}${l.amount ? (l.paid ? ' 지급함' : ' 지급 전') : ''}`)
+  }
+  return parts.join(' · ')
+}
+
 function payLabel(pay: PayInfo): string {
   if (pay.kind === 'amount') return won(pay.amount)
   if (pay.kind === 'none') return '페이 없음'
@@ -105,7 +116,7 @@ export function CalendarImportModal({ projects, onClose, onApply }: CalendarImpo
       <div className="lg-modal lg-cal">
         <h2>구글 캘린더에서 가져오기</h2>
         <p className="lg-meta" style={{ marginBottom: 14 }}>
-          '촬영' 캘린더 일정을 프로젝트로 가져와요. 메모의 <b>페이:</b> 줄이 받을 금액이 되고(페이: 40 → 40만 원),
+          '촬영' 캘린더 일정을 프로젝트로 가져와요. 메모의 <b>페이:</b> 줄이 받을 금액이 되고(페이: 40 → 40만 원), <b>입금: 완료</b>·<b>인건비:</b> 줄은 입금·인건비 기록이 돼요.
           페이가 미정이거나 안 적힌 일정은 금액 미정으로 들어가요. '페이: 없음'과 '업무' 일정은 기본으로 빼요.
         </p>
 
@@ -156,15 +167,21 @@ export function CalendarImportModal({ projects, onClose, onApply }: CalendarImpo
                       <span className="lg-meta">
                         {r.state === 'linked' && '이미 가져옴'}
                         {r.state === 'changed' &&
-                          `캘린더가 바뀜 · ${r.project?.calendarPay ? won(r.project.calendarPay) : '금액 미정'} → ${payLabel(r.pay)}${
-                            r.date && r.project && r.date !== r.project.date ? ` · 날짜 ${dshort(r.project.date)} → ${dshort(r.date)}` : ''
-                          }`}
+                          [
+                            '캘린더가 바뀜',
+                            r.changes.pay && `${r.project?.calendarPay ? won(r.project.calendarPay) : '금액 미정'} → ${payLabel(r.pay)}`,
+                            r.changes.date && r.project && `날짜 ${dshort(r.project.date)} → ${dshort(r.date)}`,
+                            r.changes.extra && '입금·인건비 메모 바뀜',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
                         {r.state === 'new' && '새 프로젝트로 추가'}
                         {r.state === 'match' &&
                           `이미 있는 '${r.project?.name}'에 연결 (새로 추가 안 함)${
                             r.project && !r.project.amount && r.pay.kind === 'amount' ? ' · 받을 금액 채움' : ''
                           }`}
                       </span>
+                      {extraLabel(r) && <span className="lg-meta">{extraLabel(r)}</span>}
                     </span>
                     <span className={`lg-cal-pay lg-num ${r.pay.kind === 'amount' ? '' : 'lg-meta'}`}>
                       {payLabel(r.pay)}
@@ -179,7 +196,8 @@ export function CalendarImportModal({ projects, onClose, onApply }: CalendarImpo
               </button>
             )}
             <p className="lg-meta" style={{ marginTop: 10 }}>
-              이미 가져온 프로젝트를 고치면 받을 금액과 촬영일만 바뀌어요. 입금·인건비 기록은 그대로예요. 같은 날
+              이미 가져온 프로젝트를 고치면 받을 금액·촬영일과 메모의 입금·인건비만 맞춰요. 메모에 '입금: 완료'가
+              있으면 남은 금액을 입금으로, '… 인건비:' 줄은 인건비로 넣어요. 장부에 있던 기록은 지우지 않아요. 같은 날
               비슷한 이름의 프로젝트가 있으면 새로 만들지 않고 연결만 해요.
             </p>
           </>
