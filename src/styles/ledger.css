@@ -857,3 +857,32 @@ button.lg-stat--btn:not(.lg-stat--hero) {
   border-top: 1px solid var(--lg-line);
   padding-top: 6px;
 }
+
+/* 상세내역: 금액·날짜는 한 줄로, 줄바꿈은 프로젝트 이름 쪽에서 */
+.lg-detail .lg-table td.lg-num,
+.lg-detail .lg-table td.r,
+.lg-detail .lg-table th {
+  white-space: nowrap;
+}
+.lg-detail .lg-table td:not(.r):not(.lg-num) {
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.lg-detail-calc .lg-num {
+  white-space: nowrap;
+}
+@media (max-width: 520px) {
+  .lg-detail {
+    padding: 18px 14px;
+  }
+  .lg-detail .lg-table {
+    font-size: 13.5px;
+  }
+  .lg-detail .lg-table th,
+  .lg-detail .lg-table td {
+    padding: 9px 10px;
+  }
+}
+.lg-detail .lg-badge {
+  white-space: nowrap;
+}
