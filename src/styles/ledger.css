@@ -796,3 +796,64 @@ body:has(.lg) {
     grid-column: 1/-1;
   }
 }
+
+/* 요약 카드: 누르면 상세내역 */
+.lg-stat--btn {
+  display: block;
+  width: 100%;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    transform 0.08s ease,
+    box-shadow 0.15s ease;
+}
+button.lg-stat--btn:not(.lg-stat--hero) {
+  color: var(--lg-ink);
+}
+.lg-stat--btn:hover {
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+}
+.lg-stat--btn:active {
+  transform: scale(0.99);
+}
+.lg-stat--btn:focus-visible {
+  outline: 2px solid var(--lg-ink);
+  outline-offset: 2px;
+}
+.lg-stat--btn .k::after {
+  content: ' ›';
+  opacity: 0.6;
+}
+
+/* 상세내역 창 */
+.lg-detail {
+  max-width: 760px;
+}
+.lg-detail .lg-badge {
+  margin-left: 6px;
+}
+.lg-detail .lg-table tr.clickable:hover td {
+  background: var(--lg-soft);
+}
+.lg-detail-total td {
+  background: var(--lg-soft);
+  font-size: 13px;
+}
+.lg-detail-calc {
+  display: grid;
+  gap: 6px;
+  background: var(--lg-soft);
+  border-radius: var(--lg-radius);
+  padding: 12px 14px;
+}
+.lg-detail-calc > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.lg-detail-calc .is-total {
+  font-weight: 700;
+  border-top: 1px solid var(--lg-line);
+  padding-top: 6px;
+}

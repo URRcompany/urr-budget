@@ -14,6 +14,7 @@ import { BackupControls } from '../BackupControls'
 import { ProjectEditor } from './ProjectEditor'
 import { QuickPayModal } from './QuickPayModal'
 import { CalendarImportModal } from './CalendarImportModal'
+import { SummaryDetailModal, type SummaryKind } from './SummaryDetailModal'
 import { getGoogleClientId } from '../../lib/auth'
 import { dshort, manwon, won } from './format'
 
@@ -71,6 +72,7 @@ export function LedgerHome(props: LedgerHomeProps) {
   const [editing, setEditing] = useState<Project | 'new' | null>(null)
   const [paying, setPaying] = useState<Project | null>(null)
   const [importing, setImporting] = useState(false)
+  const [detail, setDetail] = useState<SummaryKind | null>(null)
   const canImport = !!getGoogleClientId()
 
   useEffect(() => {
@@ -117,7 +119,7 @@ export function LedgerHome(props: LedgerHomeProps) {
         </button>
       </div>
 
-      <Summary projects={visible} ledger={L} />
+      <Summary projects={visible} ledger={L} onOpen={setDetail} />
 
       <div className="lg-tabs" role="tablist">
         {(
@@ -175,6 +177,15 @@ export function LedgerHome(props: LedgerHomeProps) {
           onDelete={props.onDelete}
         />
       )}
+      {detail && (
+        <SummaryDetailModal
+          kind={detail}
+          projects={visible}
+          ledger={L}
+          onClose={() => setDetail(null)}
+          onOpenProject={(p) => setEditing(p)}
+        />
+      )}
       {importing && (
         <CalendarImportModal projects={projects} onClose={() => setImporting(false)} onApply={props.onCalendarImport} />
       )}
@@ -191,7 +202,15 @@ export function LedgerHome(props: LedgerHomeProps) {
 
 /* ───────── 요약 ───────── */
 
-function Summary({ projects, ledger }: { projects: Project[]; ledger: (p: Project) => Ledger }) {
+function Summary({
+  projects,
+  ledger,
+  onOpen,
+}: {
+  projects: Project[]
+  ledger: (p: Project) => Ledger
+  onOpen: (kind: SummaryKind) => void
+}) {
   let due = 0,
     openCnt = 0,
     lateCnt = 0,
@@ -232,7 +251,7 @@ function Summary({ projects, ledger }: { projects: Project[]; ledger: (p: Projec
   const cashNow = t.received - (t.expense - t.laborUnpaid)
   return (
     <div className="lg-summary">
-      <div className={`lg-stat lg-stat--hero ${due ? '' : 'lg-stat--zero'}`}>
+      <button type="button" className={`lg-stat lg-stat--btn lg-stat--hero ${due ? '' : 'lg-stat--zero'}`} onClick={() => onOpen('due')} title="상세내역 보기">
         <div className="k">아직 받을 돈</div>
         <div className="v lg-num">{won(due)}</div>
         <div className="d">
@@ -241,13 +260,13 @@ function Summary({ projects, ledger }: { projects: Project[]; ledger: (p: Projec
             : '촬영 끝난 건은 모두 입금 완료'}
           {upCnt ? ` · 촬영 예정 ${upCnt}건 ${won(upDue)}은 별도` : ''}
         </div>
-      </div>
-      <div className="lg-stat">
+      </button>
+      <button type="button" className="lg-stat lg-stat--btn" onClick={() => onOpen('received')} title="상세내역 보기">
         <div className="k">받은 돈</div>
         <div className="v lg-num">{won(t.received)}</div>
         <div className="d">계약 총 {won(t.amount)} 중 실제로 들어온 돈</div>
-      </div>
-      <div className="lg-stat">
+      </button>
+      <button type="button" className="lg-stat lg-stat--btn" onClick={() => onOpen('expense')} title="상세내역 보기">
         <div className="k">쓴 돈</div>
         <div className="v lg-num">{won(t.expense)}</div>
         <div className="d">
@@ -255,14 +274,14 @@ function Summary({ projects, ledger }: { projects: Project[]; ledger: (p: Projec
           {t.misc ? ` · 기타 ${won(t.misc)}` : ''}
           {t.laborUnpaid ? <span className="lg-red"> · 아직 안 준 인건비 {won(t.laborUnpaid)} 포함</span> : ''}
         </div>
-      </div>
-      <div className="lg-stat">
+      </button>
+      <button type="button" className="lg-stat lg-stat--btn" onClick={() => onOpen('cash')} title="상세내역 보기">
         <div className="k">지금 남은 돈</div>
         <div className={`v lg-num ${cashNow < 0 ? 'lg-red' : ''}`}>{won(cashNow)}</div>
         <div className="d">
           받은 돈 − 이미 낸 돈 · 다 받고 다 주면 <b>예상 수익 {won(t.profit)}</b>
         </div>
-      </div>
+      </button>
     </div>
   )
 }
