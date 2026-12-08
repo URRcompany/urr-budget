@@ -69,6 +69,7 @@ function normalizeProject(raw: Partial<Project>): Project | null {
   if (typeof raw.calendarEventId === 'string' && raw.calendarEventId) {
     project.calendarEventId = raw.calendarEventId
     project.calendarPay = Math.max(0, Math.round(Number(raw.calendarPay) || 0))
+    if (typeof raw.calendarExtra === 'string' && raw.calendarExtra) project.calendarExtra = raw.calendarExtra
   }
   return project
 }

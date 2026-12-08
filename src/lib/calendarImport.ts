@@ -1,4 +1,4 @@
-import type { Project } from '../types'
+import type { Entry, Project } from '../types'
 import { normalizeISODate, uid } from './format'
 
 /** 구글 캘린더 일정 중 가져오기에 필요한 부분 */
@@ -25,28 +25,108 @@ export type PayInfo =
 
 const PAY_LINE = /(?:^|\n)\s*(?:하루\s*)?페이\s*[:：]?\s*([^\n]*)/
 
-/**
- * '페이: 40' → 40만 원. 1만 미만 숫자는 만 원 단위로 본다.
- * '페이: 400,000' · '페이: 40만' · '페이: 1,200만' 도 읽는다.
- */
-export function parsePay(description: string | undefined): PayInfo {
-  if (!description) return { kind: 'missing' }
-  // 캘린더 메모는 HTML로 올 때가 있어 줄바꿈 태그를 풀고 나머지 태그는 지운다.
-  const text = description
+/** 캘린더 메모는 HTML로 올 때가 있어 줄바꿈 태그를 풀고 나머지 태그는 지운다. */
+function memoText(description: string): string {
+  return description
     .replace(/<br\s*\/?>/gi, '\n')
     .replace(/<\/(p|div|li)>/gi, '\n')
     .replace(/<[^>]+>/g, '')
     .replace(/&nbsp;/g, ' ')
-  const m = PAY_LINE.exec(text)
+    .replace(/&amp;/g, '&')
+}
+
+/** '40' · '40만' · '20만 원' · '400,000원' → 원 단위. 1만 미만 숫자는 만 원 단위로 본다. */
+function readAmount(value: string): number | null {
+  const num = /([\d][\d,]*(?:\.\d+)?)\s*(만)?/.exec(value)
+  if (!num) return null
+  const n = Number(num[1].replace(/,/g, ''))
+  if (!Number.isFinite(n) || n <= 0) return null
+  return num[2] || n < 10_000 ? Math.round(n * 10_000) : Math.round(n)
+}
+
+/**
+ * '페이: 40' → 40만 원. 1만 미만 숫자는 만 원 단위로 본다.
+ * '페이: 400,000' · '페이: 40만' · '페이: 1,200만' 도 읽는다.
+ * '페이: 미정 (12/5 확인)'처럼 미정 뒤에 날짜가 붙어도 금액으로 읽지 않는다.
+ */
+export function parsePay(description: string | undefined): PayInfo {
+  if (!description) return { kind: 'missing' }
+  const m = PAY_LINE.exec(memoText(description))
   if (!m) return { kind: 'missing' }
   const value = m[1].trim()
   if (/^(없음|무료|노페이|무페이)/.test(value)) return { kind: 'none' }
-  const num = /([\d][\d,]*(?:\.\d+)?)\s*(만)?/.exec(value)
-  if (!num) return { kind: 'unknown' }
-  const n = Number(num[1].replace(/,/g, ''))
-  if (!Number.isFinite(n) || n <= 0) return { kind: 'unknown' }
-  const amount = num[2] || n < 10_000 ? Math.round(n * 10_000) : Math.round(n)
-  return { kind: 'amount', amount }
+  if (/^(미정|확인|추후|협의|tbd)/i.test(value)) return { kind: 'unknown' }
+  const amount = readAmount(value)
+  return amount === null ? { kind: 'unknown' } : { kind: 'amount', amount }
+}
+
+/** '입금: 완료 (12/5 확인)' → 받은 날. 날짜가 없으면 date는 빈 문자열 */
+export type IncomeInfo = { done: true; date: string } | { done: false }
+
+const INCOME_LINE = /(?:^|\n)[ \t]*입금\s*[:：]\s*([^\n]*)/
+
+/** 'M/D' → 일정 날짜 기준으로 연도를 붙인다 (12월 촬영에 1/5 입금이면 다음 해) */
+function monthDayToISO(month: number, day: number, base: string): string {
+  const baseYear = Number(base.slice(0, 4)) || new Date().getFullYear()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  let iso = normalizeISODate(`${baseYear}-${pad(month)}-${pad(day)}`)
+  if (iso && base && iso < base) {
+    const gap = (new Date(base).getTime() - new Date(iso).getTime()) / 86_400_000
+    if (gap > 60) iso = normalizeISODate(`${baseYear + 1}-${pad(month)}-${pad(day)}`)
+  }
+  return iso
+}
+
+export function parseIncome(description: string | undefined, eventDay = ''): IncomeInfo {
+  if (!description) return { done: false }
+  const m = INCOME_LINE.exec(memoText(description))
+  if (!m) return { done: false }
+  const value = m[1].trim()
+  if (!/완료|받음|입금됨|확인함/.test(value) || /미입금|대기|아직|미정|예정|필요/.test(value)) return { done: false }
+  const iso = /(\d{4}-\d{2}-\d{2})/.exec(value)
+  if (iso) return { done: true, date: normalizeISODate(iso[1]) }
+  const md = /(\d{1,2})\s*[/.]\s*(\d{1,2})/.exec(value)
+  return { done: true, date: md ? monthDayToISO(Number(md[1]), Number(md[2]), eventDay) : '' }
+}
+
+/** '편집 인건비: 20만 원 (인제감독, 지급 필요)' 한 줄 */
+export interface LaborInfo {
+  /** '편집' — 인건비 앞에 쓴 말 */
+  role: string
+  /** '인제감독' — 괄호 안 첫 항목 */
+  name: string
+  /** 0 = 금액 미정 */
+  amount: number
+  paid: boolean
+}
+
+const LABOR_LINE = /(?:^|\n)[ \t]*([^\n:：]*?)\s*인건비\s*[:：]\s*([^\n]*)/g
+
+export function parseLabor(description: string | undefined): LaborInfo[] {
+  if (!description) return []
+  const text = memoText(description)
+  const out: LaborInfo[] = []
+  for (const m of text.matchAll(LABOR_LINE)) {
+    const role = m[1].replace(/^[-·•*\s]+/, '').trim()
+    const value = m[2].trim()
+    if (/^(없음|무료)/.test(value)) continue
+    const paren = /[(（]([^)）]*)[)）]/.exec(value)
+    const inside = paren ? paren[1].split(/[,，]/).map((t) => t.trim()).filter(Boolean) : []
+    const name = inside.find((t) => !/지급|입금|송금|미정|필요|완료/.test(t)) ?? ''
+    const beforeParen = paren ? value.slice(0, paren.index) : value
+    const amount = /^(미정|확인)/.test(beforeParen.trim()) ? 0 : (readAmount(beforeParen) ?? 0)
+    const paid = /지급\s*완료|송금\s*완료|지급함|지급됨/.test(value) && !/미지급|지급\s*필요|지급\s*전|지급\s*예정/.test(value)
+    out.push({ role, name, amount, paid })
+  }
+  return out
+}
+
+/** 입금·인건비 줄을 비교용 문자열로 — 저장해 두었다가 캘린더 쪽이 바뀌었는지 본다 */
+export function extraKey(income: IncomeInfo, labor: LaborInfo[]): string {
+  const parts: string[] = []
+  if (income.done) parts.push(`입금:${income.date}`)
+  for (const l of labor) parts.push(`인건비:${l.role}|${l.name}|${l.amount}|${l.paid ? 1 : 0}`)
+  return parts.join(';')
 }
 
 /** 하루 종일 일정은 start.date, 시간 일정은 start.dateTime의 날짜 부분 */
@@ -80,6 +160,12 @@ export interface ImportRow {
   date: string
   title: string
   pay: PayInfo
+  /** 메모의 '입금: 완료' 줄 */
+  income: IncomeInfo
+  /** 메모의 '… 인건비:' 줄 */
+  labor: LaborInfo[]
+  /** 이미 가져온 프로젝트와 비교했을 때 바뀐 것 */
+  changes: { pay: boolean; date: boolean; extra: boolean }
   tentative: boolean
   /** 이미 이 일정과 연결된 프로젝트 */
   project: Project | null
@@ -145,6 +231,10 @@ export function buildRows(
       if (event.status === 'cancelled') continue
       const date = eventDate(event)
       const pay = parsePay(event.description)
+      const income = parseIncome(event.description, date)
+      const labor = parseLabor(event.description)
+      const extra = extraKey(income, labor)
+      const changes = { pay: false, date: false, extra: false }
       const tentative = isTentative(event)
       let project = linked.get(event.id) ?? null
       let state: RowState = 'new'
@@ -159,9 +249,10 @@ export function buildRows(
         }
       }
       if (project && state !== 'match') {
-        const changed =
-          payAmount(pay) !== (project.calendarPay ?? 0) || (!!date && date !== project.date)
-        state = changed ? 'changed' : 'linked'
+        changes.pay = payAmount(pay) !== (project.calendarPay ?? 0)
+        changes.date = !!date && date !== project.date
+        changes.extra = extra !== (project.calendarExtra ?? '')
+        state = changes.pay || changes.date || changes.extra ? 'changed' : 'linked'
       }
       const relevant = isRelevant(calendar, pay)
       rows.push({
@@ -170,6 +261,9 @@ export function buildRows(
         date,
         title: eventTitle(event),
         pay,
+        income,
+        labor,
+        changes,
         tentative,
         project,
         state,
@@ -181,30 +275,81 @@ export function buildRows(
   return rows.sort((a, b) => (a.date || '9').localeCompare(b.date || '9'))
 }
 
+/** 받은 돈 합계 */
+function incomeTotal(entries: Entry[]): number {
+  return entries.filter((e) => e.kind === 'income').reduce((sum, e) => sum + e.amount, 0)
+}
+
+/**
+ * 캘린더 메모의 입금·인건비를 프로젝트 기록에 맞춘다.
+ * - 입금: 완료 → 아직 다 받지 않았으면 남은 금액을 수입으로 한 번만 넣는다. 이미 넣은 캘린더 입금은 그대로 둔다.
+ * - 인건비 → 캘린더에서 온 기록(id가 cal-labor-)을 메모대로 고친다. 같은 이름·금액을 손으로 넣어 뒀으면 새로 만들지 않는다.
+ * 입금·인건비를 메모에서 지워도 장부 기록은 지우지 않는다 (돈 기록은 손으로만 지운다).
+ */
+export function syncEntries(
+  entries: Entry[],
+  eventId: string,
+  amount: number,
+  income: IncomeInfo,
+  labor: LaborInfo[],
+  fallbackDate: string,
+): Entry[] {
+  const next = [...entries]
+  const incomeId = `cal-income-${eventId}`
+  if (income.done && amount > 0 && !next.some((e) => e.id === incomeId)) {
+    const rest = amount - incomeTotal(next)
+    if (rest > 0) {
+      next.push({ id: incomeId, kind: 'income', title: '캘린더: 입금 완료', amount: rest, date: income.date || fallbackDate })
+    }
+  }
+  labor.forEach((l, i) => {
+    if (!l.amount) return
+    const id = `cal-labor-${eventId}-${i}`
+    const entry: Entry = { id, kind: 'labor', title: l.name || l.role || '인건비', role: l.role, amount: l.amount, date: fallbackDate, paid: l.paid }
+    const at = next.findIndex((e) => e.id === id)
+    if (at >= 0) {
+      next[at] = { ...next[at], title: entry.title, role: entry.role, amount: entry.amount, paid: entry.paid }
+      return
+    }
+    const manual = next.some((e) => e.kind === 'labor' && !e.id.startsWith('cal-') && e.amount === l.amount && (!l.name || e.title === l.name))
+    if (!manual) next.push(entry)
+  })
+  return next
+}
+
 /** 고른 줄을 새 프로젝트 / 수정할 프로젝트로 나눈다 */
 export function rowsToProjects(rows: ImportRow[]): { created: Project[]; updated: Project[] } {
   const created: Project[] = []
   const updated: Project[] = []
   for (const r of rows) {
     const amount = payAmount(r.pay)
+    const calendarExtra = extraKey(r.income, r.labor)
     if (r.project && r.state === 'match') {
       // 이미 있는 프로젝트에 일정만 연결한다. 이름·날짜·입력해 둔 받을 금액은 그대로,
       // 받을 금액이 비어 있을 때만 캘린더 페이로 채운다.
+      const total = r.project.amount || amount
       updated.push({
         ...r.project,
-        amount: r.project.amount || amount,
+        amount: total,
+        entries: syncEntries(r.project.entries, r.event.id, total, r.income, r.labor, r.project.date || r.date),
         calendarEventId: r.event.id,
         calendarPay: amount,
+        calendarExtra,
       })
       continue
     }
     if (r.project) {
-      // 입금·인건비 기록은 건드리지 않고 받을 금액과 촬영일만 캘린더에 맞춘다.
+      // 받을 금액은 캘린더 페이가 바뀌었을 때만 고친다 (장부에서 손으로 고친 금액을 지키려고).
+      // 기존 입금·인건비 기록은 지우지 않고, 메모의 입금·인건비만 더하거나 고친다.
+      const total = r.changes.pay ? amount : r.project.amount
+      const date = r.date || r.project.date
       updated.push({
         ...r.project,
-        amount,
-        date: r.date || r.project.date,
+        amount: total,
+        date,
+        entries: syncEntries(r.project.entries, r.event.id, total, r.income, r.labor, date),
         calendarPay: amount,
+        calendarExtra,
       })
       continue
     }
@@ -216,10 +361,11 @@ export function rowsToProjects(rows: ImportRow[]): { created: Project[]; updated
       amount,
       dueDate: '',
       memo: `구글 캘린더 '${r.calendar}'에서 가져옴`,
-      entries: [],
+      entries: syncEntries([], r.event.id, amount, r.income, r.labor, r.date),
       createdAt: new Date().toISOString(),
       calendarEventId: r.event.id,
       calendarPay: amount,
+      calendarExtra,
     })
   }
   return { created, updated }

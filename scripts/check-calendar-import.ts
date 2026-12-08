@@ -3,7 +3,7 @@
  * Run: npx --yes tsx scripts/check-calendar-import.ts
  */
 import assert from 'node:assert/strict'
-import { buildRows, parsePay, rowsToProjects, type CalendarEvent } from '../src/lib/calendarImport'
+import { buildRows, parseIncome, parseLabor, parsePay, rowsToProjects, type CalendarEvent } from '../src/lib/calendarImport'
 import { normalizeStore } from '../src/hooks/useStore'
 import type { AppStore } from '../src/types'
 
@@ -129,4 +129,66 @@ console.log('calendar import ✓')
   assert.equal(by.w1.preselect, false, '업무 일정은 뺀다')
   assert.equal(by.w2.preselect, true, '업무라도 페이가 있으면 넣는다')
   console.log('calendar import (가져올 범위) ✓')
+}
+
+// 입금·인건비 줄 읽기 — 실제 캘린더 메모 형식
+{
+  assert.deepEqual(parsePay('페이: 미정 (12/5 확인)'), { kind: 'unknown' }, '미정 뒤 날짜를 금액으로 읽지 않는다')
+  assert.deepEqual(parsePay('입금: 완료 (12/5 확인)\n페이: 30'), { kind: 'amount', amount: 300_000 })
+  assert.deepEqual(parseIncome('입금: 완료 (12/5 확인)\n페이: 30', '2026-12-02'), { done: true, date: '2026-12-05' })
+  assert.deepEqual(parseIncome('입금: 완료 (1/5 확인)', '2026-12-20'), { done: true, date: '2027-01-05' }, '해를 넘긴 입금')
+  assert.deepEqual(parseIncome('입금: 완료', '2026-12-02'), { done: true, date: '' })
+  assert.deepEqual(parseIncome('입금: 대기', '2026-12-02'), { done: false })
+  assert.deepEqual(parseIncome('입금: 확인 필요', '2026-12-02'), { done: false })
+  assert.deepEqual(parseIncome('페이: 30', '2026-12-02'), { done: false })
+  assert.deepEqual(parseLabor('편집 인건비: 20만 원 (인제감독, 지급 필요)'), [{ role: '편집', name: '인제감독', amount: 200_000, paid: false }])
+  assert.deepEqual(parseLabor('편집 인건비: 20 (인제감독, 지급 완료)'), [{ role: '편집', name: '인제감독', amount: 200_000, paid: true }])
+  assert.deepEqual(parseLabor('편집 인건비: 미정'), [{ role: '편집', name: '', amount: 0, paid: false }])
+  assert.deepEqual(parseLabor('페이: 40'), [])
+
+  const memo = '입금: 완료 (12/5 확인)\n편집 인건비: 20만 원 (인제감독, 지급 필요)\n1차 납품 11/26, 최종 납품 11/30\n페이: 95'
+  const ev: CalendarEvent = { id: 'hm', summary: '현대메디텍 브랜드필름 촬영', description: memo, start: { date: '2026-11-22' } }
+
+  // 처음 가져올 때: 받을 금액 95만, 입금 95만(12/5), 인건비 20만(지급 전)
+  const fresh = rowsToProjects(buildRows([{ calendar: '촬영', events: [ev] }], [])).created[0]
+  assert.equal(fresh.amount, 950_000)
+  const inc = fresh.entries.find((e) => e.kind === 'income')!
+  assert.equal(inc.amount, 950_000); assert.equal(inc.date, '2026-12-05')
+  const lab = fresh.entries.find((e) => e.kind === 'labor')!
+  assert.equal(lab.title, '인제감독'); assert.equal(lab.role, '편집'); assert.equal(lab.amount, 200_000); assert.equal(lab.paid, false)
+
+  // 입금 줄을 적기 전에 가져온 프로젝트 (예전 버전) → 다시 열면 '바뀜', 고르면 입금·인건비가 들어간다
+  const old = { ...fresh, entries: [], calendarExtra: undefined }
+  let rows = buildRows([{ calendar: '촬영', events: [ev] }], [old])
+  assert.equal(rows[0].state, 'changed', '메모의 입금·인건비가 바뀌면 바뀜')
+  assert.equal(rows[0].changes.extra, true); assert.equal(rows[0].changes.pay, false)
+  let up = rowsToProjects(rows).updated[0]
+  assert.equal(up.entries.filter((e) => e.kind === 'income').length, 1)
+  assert.equal(up.entries.filter((e) => e.kind === 'labor').length, 1)
+
+  // 한 번 더 열면 '이미 가져옴', 다시 적용해도 중복 없음
+  rows = buildRows([{ calendar: '촬영', events: [ev] }], [up])
+  assert.equal(rows[0].state, 'linked')
+  up = rowsToProjects(rows.map((r) => ({ ...r, state: 'changed' as const }))).updated[0]
+  assert.equal(up.entries.length, 2, '같은 입금·인건비를 두 번 넣지 않는다')
+
+  // 장부에서 이미 일부 입금을 기록해 뒀으면 남은 금액만 넣는다
+  const partial = { ...old, entries: [{ id: 'm1', kind: 'income' as const, title: '', amount: 500_000, date: '2026-11-30' }] }
+  up = rowsToProjects(buildRows([{ calendar: '촬영', events: [ev] }], [partial])).updated[0]
+  assert.deepEqual(up.entries.filter((e) => e.kind === 'income').map((e) => e.amount), [500_000, 450_000])
+
+  // 장부에서 받을 금액을 손으로 고쳤으면, 페이가 그대로인 동안은 덮어쓰지 않는다
+  const edited = { ...old, amount: 1_045_000 }
+  up = rowsToProjects(buildRows([{ calendar: '촬영', events: [ev] }], [edited])).updated[0]
+  assert.equal(up.amount, 1_045_000)
+
+  // 인건비를 장부에 손으로 넣어 뒀으면 새로 만들지 않는다
+  const manualLabor = { ...old, entries: [{ id: 'l1', kind: 'labor' as const, title: '인제감독', role: '편집', amount: 200_000, date: '', paid: true }] }
+  up = rowsToProjects(buildRows([{ calendar: '촬영', events: [ev] }], [manualLabor])).updated[0]
+  assert.equal(up.entries.filter((e) => e.kind === 'labor').length, 1)
+
+  // 저장소 정리에서 calendarExtra 유지
+  const st = normalizeStore({ version: 4, activeProjectId: null, projects: [fresh] } as AppStore)
+  assert.equal(st.projects[0].calendarExtra, fresh.calendarExtra)
+  console.log('calendar import (입금·인건비) ✓')
 }

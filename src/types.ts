@@ -42,6 +42,8 @@ export interface Project {
   calendarEventId?: string
   /** 가져올 때 캘린더에 적혀 있던 페이(원). 캘린더 쪽이 바뀌었는지 비교용 */
   calendarPay?: number
+  /** 가져올 때 캘린더 메모에 적혀 있던 입금·인건비 (비교용 문자열) */
+  calendarExtra?: string
 }
 
 export interface AppStore {
