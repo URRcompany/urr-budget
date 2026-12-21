@@ -3,7 +3,7 @@
  * Run: npx --yes tsx scripts/check-calendar-import.ts
  */
 import assert from 'node:assert/strict'
-import { buildRows, parseIncome, parseLabor, parsePay, rowsToProjects, type CalendarEvent } from '../src/lib/calendarImport'
+import { buildRows, parseIncome, parseExpenses, parseLabor, parsePay, rowsToProjects, type CalendarEvent } from '../src/lib/calendarImport'
 import { normalizeStore } from '../src/hooks/useStore'
 import type { AppStore } from '../src/types'
 
@@ -191,4 +191,61 @@ console.log('calendar import ✓')
   const st = normalizeStore({ version: 4, activeProjectId: null, projects: [fresh] } as AppStore)
   assert.equal(st.projects[0].calendarExtra, fresh.calendarExtra)
   console.log('calendar import (입금·인건비) ✓')
+}
+
+// 경비 줄: '… 비용:' · '식대·진행비:' → 장비 렌탈 / 식비·기타
+{
+  const memo = [
+    '시간: 미정 — 확정되면 입력',
+    '역할: 제작 (견적 URR-261218-01)',
+    '1차 납품 12/26, 최종 납품 12/28',
+    '페이: 475',
+    '연출 인건비: 40만 원 (지급 필요)',
+    '보조 인건비: 15만 원 (지급 필요)',
+    '헤메 인건비: 30만 원 (지급 필요)',
+    '로케이션 비용: 90만 원',
+    '장비 비용: 10만 원',
+    '소품 비용: 20만 원',
+    '식대·진행비: 10만 원',
+  ].join('\n')
+  assert.deepEqual(parsePay(memo), { kind: 'amount', amount: 4_750_000 })
+  assert.equal(parseLabor(memo).length, 3)
+  assert.deepEqual(parseExpenses(memo), [
+    { label: '로케이션', kind: 'misc', amount: 900_000 },
+    { label: '장비', kind: 'equipment', amount: 100_000 },
+    { label: '소품', kind: 'misc', amount: 200_000 },
+    { label: '식대·진행비', kind: 'misc', amount: 100_000 },
+  ])
+  assert.deepEqual(parseExpenses('페이: 40\n편집 인건비: 20\n입금: 완료'), [], '페이·인건비·입금 줄은 경비가 아니다')
+  assert.deepEqual(parseExpenses('장비 비용: 미정'), [{ label: '장비', kind: 'equipment', amount: 0 }])
+  assert.deepEqual(parseExpenses('로케이션 비용: 없음'), [])
+  assert.deepEqual(parseExpenses('장소: 렌탈샵 앞\n챙겨갈 것: 렌탈 장비'), [], '이름에 비용이 없으면 경비가 아니다')
+
+  const ev: CalendarEvent = { id: 'am', summary: 'another minute 촬영', description: memo, start: { date: '2026-12-22' } }
+  const fresh = rowsToProjects(buildRows([{ calendar: '촬영', events: [ev] }], [])).created[0]
+  const kinds = (p: typeof fresh, k: string) => p.entries.filter((e) => e.kind === k).map((e) => [e.title, e.amount])
+  assert.deepEqual(kinds(fresh, 'equipment'), [['장비', 100_000]])
+  assert.deepEqual(kinds(fresh, 'misc'), [['로케이션', 900_000], ['소품', 200_000], ['식대·진행비', 100_000]])
+  assert.equal(fresh.entries.filter((e) => e.kind === 'labor').length, 3)
+
+  // 다시 열면 '이미 가져옴', 경비 금액을 고치면 '바뀜'이 되고 같은 기록을 고친다
+  let rows = buildRows([{ calendar: '촬영', events: [ev] }], [fresh])
+  assert.equal(rows[0].state, 'linked')
+  const ev2 = { ...ev, description: memo.replace('로케이션 비용: 90만 원', '로케이션 비용: 100만 원') }
+  rows = buildRows([{ calendar: '촬영', events: [ev2] }], [fresh])
+  assert.equal(rows[0].state, 'changed')
+  assert.equal(rows[0].changes.extra, true)
+  const up = rowsToProjects(rows).updated[0]
+  assert.deepEqual(kinds(up, 'misc'), [['로케이션', 1_000_000], ['소품', 200_000], ['식대·진행비', 100_000]])
+
+  // 예전에 경비 줄 없이 가져온 프로젝트에 장부에서 손으로 넣은 경비가 있으면 새로 만들지 않는다
+  const old = { ...fresh, calendarExtra: '', entries: [{ id: 'x1', kind: 'misc' as const, title: '로케이션', amount: 800_000, date: '2026-12-22' }] }
+  const up2 = rowsToProjects(buildRows([{ calendar: '촬영', events: [ev] }], [old])).updated[0]
+  assert.deepEqual(kinds(up2, 'misc'), [['로케이션', 800_000], ['소품', 200_000], ['식대·진행비', 100_000]])
+
+  // 경비 줄이 없는 예전 일정은 비교 문자열이 그대로라 '바뀜'으로 뜨지 않는다
+  const plain: CalendarEvent = { id: 'p', summary: '정섭감독 촬영', description: '페이: 30\n편집 인건비: 20 (인제감독, 지급 필요)', start: { date: '2026-11-23' } }
+  const pp = rowsToProjects(buildRows([{ calendar: '촬영', events: [plain] }], [])).created[0]
+  assert.equal(pp.calendarExtra, '인건비:편집|인제감독|200000|0')
+  console.log('calendar import (경비) ✓')
 }
