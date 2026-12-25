@@ -26,7 +26,7 @@ function importRange() {
   return { min, max }
 }
 
-/** 메모에서 읽은 입금·인건비 한 줄 요약 */
+/** 메모에서 읽은 입금·인건비·경비 한 줄 요약 */
 function extraLabel(r: ImportRow): string {
   const parts: string[] = []
   if (r.income.done) parts.push(`입금 완료${r.income.date ? ` ${dshort(r.income.date)}` : ''}`)
@@ -34,6 +34,7 @@ function extraLabel(r: ImportRow): string {
     const who = [l.role && `${l.role} 인건비`, l.name].filter(Boolean).join(' ') || '인건비'
     parts.push(`${who} ${l.amount ? won(l.amount) : '금액 미정'}${l.amount ? (l.paid ? ' 지급함' : ' 지급 전') : ''}`)
   }
+  for (const x of r.expenses) parts.push(`${x.label} ${x.amount ? won(x.amount) : '금액 미정'}`)
   return parts.join(' · ')
 }
 
@@ -171,7 +172,7 @@ export function CalendarImportModal({ projects, onClose, onApply }: CalendarImpo
                             '캘린더가 바뀜',
                             r.changes.pay && `${r.project?.calendarPay ? won(r.project.calendarPay) : '금액 미정'} → ${payLabel(r.pay)}`,
                             r.changes.date && r.project && `날짜 ${dshort(r.project.date)} → ${dshort(r.date)}`,
-                            r.changes.extra && '입금·인건비 메모 바뀜',
+                            r.changes.extra && '입금·인건비·경비 메모 바뀜',
                           ]
                             .filter(Boolean)
                             .join(' · ')}

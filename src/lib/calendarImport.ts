@@ -121,11 +121,43 @@ export function parseLabor(description: string | undefined): LaborInfo[] {
   return out
 }
 
-/** 입금·인건비 줄을 비교용 문자열로 — 저장해 두었다가 캘린더 쪽이 바뀌었는지 본다 */
-export function extraKey(income: IncomeInfo, labor: LaborInfo[]): string {
+/** '로케이션 비용: 90만 원' · '식대·진행비: 10만 원' 한 줄 */
+export interface ExpenseInfo {
+  /** '로케이션' — '비용' 앞에 쓴 말 ('식대·진행비'처럼 비용이 없으면 그대로) */
+  label: string
+  kind: 'equipment' | 'misc'
+  /** 0 = 금액 미정 */
+  amount: number
+}
+
+/** 경비 줄로 보는 이름: '… 비용' · 식대 · 식비 · 진행비 · 렌탈 · 대여 */
+const EXPENSE_LABEL = /비용|식대|식비|진행비|렌탈|대여/
+const EQUIPMENT_LABEL = /장비|렌탈|대여/
+
+export function parseExpenses(description: string | undefined): ExpenseInfo[] {
+  if (!description) return []
+  const out: ExpenseInfo[] = []
+  for (const line of memoText(description).split('\n')) {
+    const m = /^[ \t\-·•*]*([^:：]+?)\s*[:：]\s*(.*)$/.exec(line)
+    if (!m) continue
+    const rawLabel = m[1].trim()
+    // 인건비·페이·입금 줄은 따로 읽는다
+    if (/인건비|페이|입금/.test(rawLabel) || !EXPENSE_LABEL.test(rawLabel)) continue
+    const value = m[2].trim()
+    if (/^(없음|무료)/.test(value)) continue
+    const label = rawLabel.replace(/\s*비용$/, '').trim() || rawLabel
+    const amount = /^(미정|확인)/.test(value) ? 0 : (readAmount(value.split(/[(（]/)[0]) ?? 0)
+    out.push({ label, kind: EQUIPMENT_LABEL.test(label) ? 'equipment' : 'misc', amount })
+  }
+  return out
+}
+
+/** 입금·인건비·경비 줄을 비교용 문자열로 — 저장해 두었다가 캘린더 쪽이 바뀌었는지 본다 */
+export function extraKey(income: IncomeInfo, labor: LaborInfo[], expenses: ExpenseInfo[] = []): string {
   const parts: string[] = []
   if (income.done) parts.push(`입금:${income.date}`)
   for (const l of labor) parts.push(`인건비:${l.role}|${l.name}|${l.amount}|${l.paid ? 1 : 0}`)
+  for (const x of expenses) parts.push(`경비:${x.label}|${x.kind}|${x.amount}`)
   return parts.join(';')
 }
 
@@ -164,6 +196,8 @@ export interface ImportRow {
   income: IncomeInfo
   /** 메모의 '… 인건비:' 줄 */
   labor: LaborInfo[]
+  /** 메모의 '… 비용:' · '식대·진행비:' 줄 */
+  expenses: ExpenseInfo[]
   /** 이미 가져온 프로젝트와 비교했을 때 바뀐 것 */
   changes: { pay: boolean; date: boolean; extra: boolean }
   tentative: boolean
@@ -233,7 +267,8 @@ export function buildRows(
       const pay = parsePay(event.description)
       const income = parseIncome(event.description, date)
       const labor = parseLabor(event.description)
-      const extra = extraKey(income, labor)
+      const expenses = parseExpenses(event.description)
+      const extra = extraKey(income, labor, expenses)
       const changes = { pay: false, date: false, extra: false }
       const tentative = isTentative(event)
       let project = linked.get(event.id) ?? null
@@ -263,6 +298,7 @@ export function buildRows(
         pay,
         income,
         labor,
+        expenses,
         changes,
         tentative,
         project,
@@ -284,7 +320,8 @@ function incomeTotal(entries: Entry[]): number {
  * 캘린더 메모의 입금·인건비를 프로젝트 기록에 맞춘다.
  * - 입금: 완료 → 아직 다 받지 않았으면 남은 금액을 수입으로 한 번만 넣는다. 이미 넣은 캘린더 입금은 그대로 둔다.
  * - 인건비 → 캘린더에서 온 기록(id가 cal-labor-)을 메모대로 고친다. 같은 이름·금액을 손으로 넣어 뒀으면 새로 만들지 않는다.
- * 입금·인건비를 메모에서 지워도 장부 기록은 지우지 않는다 (돈 기록은 손으로만 지운다).
+ * - 경비(로케이션·장비·식대 등) → 캘린더에서 온 기록(id가 cal-exp-)을 메모대로 고친다. 같은 종류·같은 이름을 손으로 넣어 뒀으면 새로 만들지 않는다.
+ * 입금·인건비·경비를 메모에서 지워도 장부 기록은 지우지 않는다 (돈 기록은 손으로만 지운다).
  */
 export function syncEntries(
   entries: Entry[],
@@ -293,6 +330,7 @@ export function syncEntries(
   income: IncomeInfo,
   labor: LaborInfo[],
   fallbackDate: string,
+  expenses: ExpenseInfo[] = [],
 ): Entry[] {
   const next = [...entries]
   const incomeId = `cal-income-${eventId}`
@@ -314,6 +352,20 @@ export function syncEntries(
     const manual = next.some((e) => e.kind === 'labor' && !e.id.startsWith('cal-') && e.amount === l.amount && (!l.name || e.title === l.name))
     if (!manual) next.push(entry)
   })
+  const bare = (t: string) => t.replace(/\s|비용/g, '')
+  for (const x of expenses) {
+    if (!x.amount) continue
+    const id = `cal-exp-${eventId}-${bare(x.label)}`
+    const at = next.findIndex((e) => e.id === id)
+    if (at >= 0) {
+      next[at] = { ...next[at], kind: x.kind, title: x.label, amount: x.amount }
+      continue
+    }
+    const manual = next.some(
+      (e) => e.kind === x.kind && !e.id.startsWith('cal-') && bare(e.title) !== '' && (bare(e.title).includes(bare(x.label)) || bare(x.label).includes(bare(e.title))),
+    )
+    if (!manual) next.push({ id, kind: x.kind, title: x.label, amount: x.amount, date: fallbackDate })
+  }
   return next
 }
 
@@ -323,7 +375,7 @@ export function rowsToProjects(rows: ImportRow[]): { created: Project[]; updated
   const updated: Project[] = []
   for (const r of rows) {
     const amount = payAmount(r.pay)
-    const calendarExtra = extraKey(r.income, r.labor)
+    const calendarExtra = extraKey(r.income, r.labor, r.expenses)
     if (r.project && r.state === 'match') {
       // 이미 있는 프로젝트에 일정만 연결한다. 이름·날짜·입력해 둔 받을 금액은 그대로,
       // 받을 금액이 비어 있을 때만 캘린더 페이로 채운다.
@@ -331,7 +383,7 @@ export function rowsToProjects(rows: ImportRow[]): { created: Project[]; updated
       updated.push({
         ...r.project,
         amount: total,
-        entries: syncEntries(r.project.entries, r.event.id, total, r.income, r.labor, r.project.date || r.date),
+        entries: syncEntries(r.project.entries, r.event.id, total, r.income, r.labor, r.project.date || r.date, r.expenses),
         calendarEventId: r.event.id,
         calendarPay: amount,
         calendarExtra,
@@ -347,7 +399,7 @@ export function rowsToProjects(rows: ImportRow[]): { created: Project[]; updated
         ...r.project,
         amount: total,
         date,
-        entries: syncEntries(r.project.entries, r.event.id, total, r.income, r.labor, date),
+        entries: syncEntries(r.project.entries, r.event.id, total, r.income, r.labor, date, r.expenses),
         calendarPay: amount,
         calendarExtra,
       })
@@ -361,7 +413,7 @@ export function rowsToProjects(rows: ImportRow[]): { created: Project[]; updated
       amount,
       dueDate: '',
       memo: `구글 캘린더 '${r.calendar}'에서 가져옴`,
-      entries: syncEntries([], r.event.id, amount, r.income, r.labor, r.date),
+      entries: syncEntries([], r.event.id, amount, r.income, r.labor, r.date, r.expenses),
       createdAt: new Date().toISOString(),
       calendarEventId: r.event.id,
       calendarPay: amount,
