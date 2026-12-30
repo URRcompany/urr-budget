@@ -29,7 +29,7 @@ function importRange() {
 /** 메모에서 읽은 입금·인건비·경비 한 줄 요약 */
 function extraLabel(r: ImportRow): string {
   const parts: string[] = []
-  if (r.income.done) parts.push(`입금 완료${r.income.date ? ` ${dshort(r.income.date)}` : ''}`)
+  for (const i of r.incomes) parts.push(`입금${i.amount ? ` ${won(i.amount)}` : ''} 완료${i.date ? ` ${dshort(i.date)}` : ''}`)
   for (const l of r.labor) {
     const who = [l.role && `${l.role} 인건비`, l.name].filter(Boolean).join(' ') || '인건비'
     parts.push(`${who} ${l.amount ? won(l.amount) : '금액 미정'}${l.amount ? (l.paid ? ' 지급함' : ' 지급 전') : ''}`)

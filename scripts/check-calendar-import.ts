@@ -3,7 +3,7 @@
  * Run: npx --yes tsx scripts/check-calendar-import.ts
  */
 import assert from 'node:assert/strict'
-import { buildRows, parseIncome, parseExpenses, parseLabor, parsePay, rowsToProjects, type CalendarEvent } from '../src/lib/calendarImport'
+import { buildRows, parseIncome, parseIncomes, parseExpenses, parseLabor, parsePay, rowsToProjects, type CalendarEvent } from '../src/lib/calendarImport'
 import { normalizeStore } from '../src/hooks/useStore'
 import type { AppStore } from '../src/types'
 
@@ -135,9 +135,9 @@ console.log('calendar import ✓')
 {
   assert.deepEqual(parsePay('페이: 미정 (12/5 확인)'), { kind: 'unknown' }, '미정 뒤 날짜를 금액으로 읽지 않는다')
   assert.deepEqual(parsePay('입금: 완료 (12/5 확인)\n페이: 30'), { kind: 'amount', amount: 300_000 })
-  assert.deepEqual(parseIncome('입금: 완료 (12/5 확인)\n페이: 30', '2026-12-02'), { done: true, date: '2026-12-05' })
-  assert.deepEqual(parseIncome('입금: 완료 (1/5 확인)', '2026-12-20'), { done: true, date: '2027-01-05' }, '해를 넘긴 입금')
-  assert.deepEqual(parseIncome('입금: 완료', '2026-12-02'), { done: true, date: '' })
+  assert.deepEqual(parseIncome('입금: 완료 (12/5 확인)\n페이: 30', '2026-12-02'), { done: true, date: '2026-12-05', amount: 0 })
+  assert.deepEqual(parseIncome('입금: 완료 (1/5 확인)', '2026-12-20'), { done: true, date: '2027-01-05', amount: 0 }, '해를 넘긴 입금')
+  assert.deepEqual(parseIncome('입금: 완료', '2026-12-02'), { done: true, date: '', amount: 0 })
   assert.deepEqual(parseIncome('입금: 대기', '2026-12-02'), { done: false })
   assert.deepEqual(parseIncome('입금: 확인 필요', '2026-12-02'), { done: false })
   assert.deepEqual(parseIncome('페이: 30', '2026-12-02'), { done: false })
@@ -248,4 +248,54 @@ console.log('calendar import ✓')
   const pp = rowsToProjects(buildRows([{ calendar: '촬영', events: [plain] }], [])).created[0]
   assert.equal(pp.calendarExtra, '인건비:편집|인제감독|200000|0')
   console.log('calendar import (경비) ✓')
+}
+
+// 나눠 받는 입금: '입금: 금액 완료' → 그 금액만 수입으로
+{
+  assert.deepEqual(parseIncome('입금: 242.175만 원 완료 (선금, 12/23)', '2026-12-22'), { done: true, date: '2026-12-23', amount: 2_421_750 })
+  assert.deepEqual(parseIncome('입금: 242.175만 원 완료 (선금 50%)', '2026-12-22'), { done: true, date: '', amount: 2_421_750 }, '날짜 없음, 50%는 금액이 아니다')
+  assert.deepEqual(parseIncome('입금: 50% 완료 12/23', '2026-12-22'), { done: true, date: '2026-12-23', amount: 0 }, '금액 없이 퍼센트만 쓰면 남은 전액')
+  assert.deepEqual(parseIncome('입금: 2,421,750원 완료 (2026-12-23)', '2026-12-22'), { done: true, date: '2026-12-23', amount: 2_421_750 })
+  assert.deepEqual(parseIncomes('입금: 242.175 완료 (선금)\n입금: 242.175 대기 (잔금)', '2026-12-22'), [{ done: true, date: '', amount: 2_421_750 }])
+
+  const memo = (lines: string[]) => ['페이: 484.35', ...lines].join('\n')
+  const ev: CalendarEvent = { id: 'am', summary: 'another minute 촬영', description: memo(['입금: 242.175만 원 완료 (선금)']), start: { date: '2026-12-22' } }
+  const fresh = rowsToProjects(buildRows([{ calendar: '촬영', events: [ev] }], [])).created[0]
+  const inc = (p: typeof fresh) => p.entries.filter((e) => e.kind === 'income').map((e) => [e.amount, e.date])
+  assert.deepEqual(inc(fresh), [[2_421_750, '2026-12-22']], '선금만 들어가고, 날짜가 없으면 촬영일')
+  assert.equal(fresh.amount, 4_843_500)
+
+  // 다시 열면 '이미 가져옴', 다시 적용해도 중복 없음
+  let rows = buildRows([{ calendar: '촬영', events: [ev] }], [fresh])
+  assert.equal(rows[0].state, 'linked')
+  let up = rowsToProjects(rows.map((r) => ({ ...r, state: 'changed' as const }))).updated[0]
+  assert.equal(inc(up).length, 1)
+
+  // 날짜를 나중에 적으면 '바뀜' → 같은 기록의 날짜만 고친다
+  const dated = { ...ev, description: memo(['입금: 242.175만 원 완료 (선금, 12/24)']) }
+  rows = buildRows([{ calendar: '촬영', events: [dated] }], [fresh])
+  assert.equal(rows[0].state, 'changed')
+  up = rowsToProjects(rows).updated[0]
+  assert.deepEqual(inc(up), [[2_421_750, '2026-12-24']])
+
+  // 잔금 줄을 더하면 잔금만 따로 들어간다
+  const both = { ...ev, description: memo(['입금: 242.175만 원 완료 (선금, 12/24)', '입금: 242.175만 원 완료 (잔금, 1/10)']) }
+  const up2 = rowsToProjects(buildRows([{ calendar: '촬영', events: [both] }], [up])).updated[0]
+  assert.deepEqual(inc(up2), [[2_421_750, '2026-12-24'], [2_421_750, '2027-01-10']])
+
+  // 선금 뒤에 금액 없는 '입금: 완료'를 쓰면 남은 금액만 들어간다
+  const rest = { ...ev, description: memo(['입금: 242.175만 원 완료 (선금, 12/24)', '입금: 완료 (1/10)']) }
+  const up3 = rowsToProjects(buildRows([{ calendar: '촬영', events: [rest] }], [up])).updated[0]
+  assert.deepEqual(inc(up3), [[2_421_750, '2026-12-24'], [2_421_750, '2027-01-10']])
+
+  // 장부에 선금을 손으로 넣어 뒀으면 새로 만들지 않는다
+  const manual = { ...fresh, calendarExtra: '', entries: [{ id: 'm1', kind: 'income' as const, title: '선금', amount: 2_421_750, date: '2026-12-23' }] }
+  const up4 = rowsToProjects(buildRows([{ calendar: '촬영', events: [ev] }], [manual])).updated[0]
+  assert.deepEqual(inc(up4), [[2_421_750, '2026-12-23']])
+
+  // 금액 없는 예전 '입금: 완료' 메모는 비교 문자열이 그대로
+  const old = rowsToProjects(buildRows([{ calendar: '촬영', events: [{ id: 'o', summary: 'x 촬영', description: '페이: 30\n입금: 완료 (12/5)', start: { date: '2026-12-02' } }] }], [])).created[0]
+  assert.equal(old.calendarExtra, '입금:2026-12-05')
+  assert.deepEqual(inc(old), [[300_000, '2026-12-05']])
+  console.log('calendar import (나눠 받는 입금) ✓')
 }
