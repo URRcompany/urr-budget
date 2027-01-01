@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Project } from '../../types'
 import {
+  dueSummary,
   laborAcrossProjects,
   monthlyRevenue,
   projectLedger,
@@ -211,11 +212,6 @@ function Summary({
   ledger: (p: Project) => Ledger
   onOpen: (kind: SummaryKind) => void
 }) {
-  let due = 0,
-    openCnt = 0,
-    lateCnt = 0,
-    upDue = 0,
-    upCnt = 0
   const t = {
     amount: 0,
     received: 0,
@@ -236,22 +232,13 @@ function Summary({
     t.misc += l.misc
     t.profit += l.profit
     t.laborUnpaid += l.laborUnpaid
-    if (l.upcoming) {
-      if (l.status !== 'done') {
-        upDue += l.due
-        upCnt++
-      }
-      continue
-    }
-    due += l.due
-    if (l.status !== 'done' && l.amount > 0) openCnt++
-    if (l.overdue) lateCnt++
   }
+  const { due, laborDue, net, openCnt, lateCnt, upDue, upCnt } = dueSummary(projects.map(ledger))
   // 실제 현금 기준: 받은 돈에서 이미 나간 돈(아직 안 준 인건비 제외)을 뺀 값
   const cashNow = t.received - (t.expense - t.laborUnpaid)
   return (
     <div className="lg-summary">
-      <button type="button" className={`lg-stat lg-stat--btn lg-stat--hero ${due ? '' : 'lg-stat--zero'}`} onClick={() => onOpen('due')} title="상세내역 보기">
+      <button type="button" className={`lg-stat lg-stat--btn lg-stat--hero ${due || laborDue ? '' : 'lg-stat--zero'}`} onClick={() => onOpen('due')} title="상세내역 보기">
         <div className="k">아직 받을 돈</div>
         <div className="v lg-num">{won(due)}</div>
         <div className="d">
@@ -260,6 +247,14 @@ function Summary({
             : '촬영 끝난 건은 모두 입금 완료'}
           {upCnt ? ` · 촬영 예정 ${upCnt}건 ${won(upDue)}은 별도` : ''}
         </div>
+        {laborDue > 0 && (
+          <div className="lg-net lg-num">
+            <span>줘야 할 인건비 −{won(laborDue)}</span>
+            <span>
+              빼면 <b>{net < 0 ? `−${won(-net)}` : won(net)}</b>
+            </span>
+          </div>
+        )}
       </button>
       <button type="button" className="lg-stat lg-stat--btn" onClick={() => onOpen('received')} title="상세내역 보기">
         <div className="k">받은 돈</div>
