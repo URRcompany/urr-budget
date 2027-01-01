@@ -155,6 +155,45 @@ export function projectLedger(project: Project, today: string = todayISO()): Led
   }
 }
 
+export interface DueSummary {
+  /** 촬영 끝난 건의 아직 받을 돈 */
+  due: number
+  /** 촬영 끝난 건에서 아직 안 준 인건비 (다 받은 건 포함) */
+  laborDue: number
+  /** 받을 돈 − 줄 인건비: 다 받고 다 주면 더 남는 돈 */
+  net: number
+  openCnt: number
+  lateCnt: number
+  /** 촬영 예정 건 (위 합계에는 안 들어감) */
+  upDue: number
+  upLabor: number
+  upCnt: number
+}
+
+/**
+ * '아직 받을 돈' 카드 합계. 받을 돈과 줄 인건비를 같은 범위(촬영 끝난 건)로 모아 순수익을 바로 볼 수 있게 한다.
+ * '지금 남은 돈'(받은 돈 − 이미 낸 돈)은 안 준 인건비를 빼지 않으므로, 지금 남은 돈 + net = 촬영 끝난 건을 다 정리했을 때 남는 돈.
+ */
+export function dueSummary(ledgers: Ledger[]): DueSummary {
+  const s: DueSummary = { due: 0, laborDue: 0, net: 0, openCnt: 0, lateCnt: 0, upDue: 0, upLabor: 0, upCnt: 0 }
+  for (const l of ledgers) {
+    if (l.upcoming) {
+      if (l.status !== 'done') {
+        s.upDue += l.due
+        s.upCnt++
+      }
+      s.upLabor += l.laborUnpaid
+      continue
+    }
+    s.due += l.due
+    s.laborDue += l.laborUnpaid
+    if (l.status !== 'done' && l.amount > 0) s.openCnt++
+    if (l.overdue) s.lateCnt++
+  }
+  s.net = s.due - s.laborDue
+  return s
+}
+
 export interface PersonLabor {
   name: string
   roles: string[]

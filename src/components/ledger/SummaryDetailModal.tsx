@@ -68,66 +68,77 @@ function Empty({ text }: { text: string }) {
   return <div className="lg-empty-li">{text}</div>
 }
 
-/* 아직 받을 돈: 촬영 끝났는데 다 못 받은 프로젝트 + 촬영 예정 */
+/* 아직 받을 돈: 촬영 끝났는데 다 못 받은 프로젝트 + 줘야 할 인건비가 남은 프로젝트, 그리고 촬영 예정 */
 function DueDetail({ projects, ledger, open }: { projects: Project[]; ledger: (p: Project) => Ledger; open: (p: Project) => void }) {
   const rows = projects
     .map((p) => ({ p, l: ledger(p) }))
-    .filter(({ l }) => l.status !== 'done' && l.due > 0)
+    .filter(({ l }) => (l.status !== 'done' && l.due > 0) || l.laborUnpaid > 0)
     .sort((a, b) => (a.p.date || '9').localeCompare(b.p.date || '9'))
   const past = rows.filter((r) => !r.l.upcoming)
   const upcoming = rows.filter((r) => r.l.upcoming)
-  const table = (list: typeof rows, total: number) => (
-    <div className="lg-table-wrap">
-      <table className="lg-table">
-        <thead>
-          <tr>
-            <th>촬영일</th>
-            <th>프로젝트</th>
-            <th className="r lg-hide-sm">받을 금액</th>
-            <th className="r lg-hide-sm">받은 돈</th>
-            <th className="r">남은 돈</th>
-          </tr>
-        </thead>
-        <tbody>
-          {list.map(({ p, l }) => (
-            <tr key={p.id} className="clickable" onClick={() => open(p)}>
-              <td className="lg-num">{dateCell(p.date)}</td>
-              <td>
-                {p.name}
-                {l.overdue && <span className="lg-badge lg-b-late">기한 지남</span>}
-              </td>
-              <td className="r lg-num lg-hide-sm">{won(l.amount)}</td>
-              <td className="r lg-num lg-hide-sm">{won(l.received)}</td>
+  const signed = (n: number) => (n < 0 ? `−${won(-n)}` : won(n))
+  const table = (list: typeof rows) => {
+    const due = list.reduce((s, r) => s + r.l.due, 0)
+    const labor = list.reduce((s, r) => s + r.l.laborUnpaid, 0)
+    return (
+      <div className="lg-table-wrap">
+        <table className="lg-table">
+          <thead>
+            <tr>
+              <th>촬영일</th>
+              <th>프로젝트</th>
+              <th className="r lg-hide-sm">받을 금액</th>
+              <th className="r lg-hide-sm">받은 돈</th>
+              <th className="r">남은 돈</th>
+              <th className="r">줄 인건비</th>
+              <th className="r">빼면</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list.map(({ p, l }) => (
+              <tr key={p.id} className="clickable" onClick={() => open(p)}>
+                <td className="lg-num">{dateCell(p.date)}</td>
+                <td>
+                  {p.name}
+                  {l.overdue && <span className="lg-badge lg-b-late">기한 지남</span>}
+                </td>
+                <td className="r lg-num lg-hide-sm">{won(l.amount)}</td>
+                <td className="r lg-num lg-hide-sm">{won(l.received)}</td>
+                <td className="r lg-num">
+                  <b>{won(l.due)}</b>
+                </td>
+                <td className="r lg-num lg-red">{l.laborUnpaid ? `−${won(l.laborUnpaid)}` : '—'}</td>
+                <td className="r lg-num">{signed(l.due - l.laborUnpaid)}</td>
+              </tr>
+            ))}
+            <tr className="lg-detail-total">
+              <td colSpan={2}>합계 {list.length}건</td>
+              <td className="lg-hide-sm" colSpan={2} />
               <td className="r lg-num">
-                <b>{won(l.due)}</b>
+                <b>{won(due)}</b>
+              </td>
+              <td className="r lg-num lg-red">{labor ? `−${won(labor)}` : '—'}</td>
+              <td className="r lg-num">
+                <b>{signed(due - labor)}</b>
               </td>
             </tr>
-          ))}
-          <tr className="lg-detail-total">
-            <td colSpan={2}>합계 {list.length}건</td>
-            <td className="lg-hide-sm" colSpan={2} />
-            <td className="r lg-num">
-              <b>{won(total)}</b>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
-  )
-  const pastTotal = past.reduce((s, r) => s + r.l.due, 0)
-  const upTotal = upcoming.reduce((s, r) => s + r.l.due, 0)
+          </tbody>
+        </table>
+      </div>
+    )
+  }
   return (
     <>
       <div className="lg-sec">
-        <span>촬영 끝났는데 입금 안 된 돈 · 오래된 촬영 순</span>
+        <span>촬영 끝났는데 입금 안 된 돈 · 줘야 할 인건비 · 오래된 촬영 순</span>
       </div>
-      {past.length ? table(past, pastTotal) : <Empty text="촬영 끝난 건은 모두 입금 완료 👏" />}
+      {past.length ? table(past) : <Empty text="촬영 끝난 건은 모두 입금 완료 👏" />}
       {upcoming.length > 0 && (
         <>
           <div className="lg-sec" style={{ marginTop: 16 }}>
             <span>촬영 예정 (위 금액에는 안 들어감)</span>
           </div>
-          {table(upcoming, upTotal)}
+          {table(upcoming)}
         </>
       )}
     </>

@@ -3,7 +3,7 @@
  * Run: npx --yes tsx scripts/check-ledger.ts
  */
 import assert from 'node:assert/strict'
-import { laborAcrossProjects, projectLedger } from '../src/lib/money'
+import { dueSummary, laborAcrossProjects, projectLedger } from '../src/lib/money'
 import { normalizeStore } from '../src/hooks/useStore'
 import type { AppStore, Project } from '../src/types'
 
@@ -98,4 +98,29 @@ console.log('check-ledger: ok')
   assert.equal(nov.sales, 300_000); assert.equal(nov.profit, 200_000); assert.equal(nov.received, 420_000)
   assert.equal(nov.undecided, 1)
   console.log('check-ledger monthly: ok')
+}
+
+// '아직 받을 돈' 카드: 받을 돈과 줄 인건비를 같은 범위(촬영 끝난 건)로
+{
+  const labor = (id: string, amount: number, paid = false) => ({ id, kind: 'labor' as const, title: id, role: '', amount, date: '', paid })
+  const day = '2027-01-02'
+  // another minute: 484.35 중 선금 242.175 받음, 인건비 125 미지급
+  const am = base({ id: 'am', date: '2026-12-22', amount: 4_843_500, entries: [
+    { id: 'i', kind: 'income', title: '', amount: 2_421_750, date: '2026-12-22' },
+    labor('연출', 400_000), labor('보조', 150_000), labor('헤메', 300_000), labor('배우', 400_000),
+    { id: 'x', kind: 'misc', title: '로케이션', amount: 742_500, date: '' },
+  ] })
+  // 다 받았는데 인건비만 남은 건도 줄 돈에 들어간다
+  const done = base({ id: 'd', date: '2026-12-03', amount: 3_200_000, entries: [
+    { id: 'i', kind: 'income', title: '', amount: 3_200_000, date: '2026-12-10' }, labor('윤', 350_000), labor('김', 250_000, true),
+  ] })
+  // 촬영 예정 건은 따로
+  const up = base({ id: 'u', date: '2027-01-06', amount: 420_000, entries: [labor('보조', 100_000)] })
+  const s = dueSummary([am, done, up].map((p) => projectLedger(p, day)))
+  assert.equal(s.due, 2_421_750)
+  assert.equal(s.laborDue, 1_250_000 + 350_000)
+  assert.equal(s.net, 2_421_750 - 1_600_000)
+  assert.equal(s.openCnt, 1)
+  assert.deepEqual([s.upDue, s.upLabor, s.upCnt], [420_000, 100_000, 1])
+  console.log('check-ledger due summary: ok')
 }
